@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "pyrsca"
 description = "Python bindings for rsca library"
-version = "0.3.0"
+version = "0.4.0"
 readme = "README.md"
 requires-python = ">=3.7"
 authors = [
@@ -47,8 +47,8 @@ Homepage = "https://github.com/yvictor/rsca"
 Repository = "https://github.com/yvictor/rsca"
 Issues = "https://github.com/yvictor/rsca/issues"
 
-[tool.uv]
-dev-dependencies = [
+[dependency-groups]
+dev = [
     "pytest>=6.0",
     "pytest-dotenv>=0.5.2",
     "maturin>=1.2,<2.0",

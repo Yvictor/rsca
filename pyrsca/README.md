@@ -111,15 +111,26 @@ This project supports Python 3.7+ and uses Python 3.11 by default. You can chang
 ### Features
 
 - **PyTWCA**: Python wrapper for TWCA certificate operations
-- **PKCS7 Signature**: Traditional PKCS7 signature operations
-- **PKCS1 Signature**: New PKCS1 signature with base64 encoded data and certificate
+- **uni_sign**: Unified signature function supporting both PKCS1 and PKCS7 formats
+- **PKCS7 Signature**: PKCS7 signature with unified output format
+- **PKCS1 Signature**: PKCS1 signature with base64 encoded data and certificate
+- **PySignType**: Enum for selecting signature type (Pkcs1, Pkcs7)
 - **Certificate operations**: Extract certificate information and base64 encoding
-- **Certificate validation**: Validate and extract certificate information
+
+### Signature Output Format
+
+Both PKCS1 and PKCS7 signatures use a unified output format:
+```
+{type}.{signature_base64}.{data_base64}.{cert_base64}
+```
+
+- **PKCS1**: `pkcs1.{signature_base64}.{data_base64}.{cert_base64}`
+- **PKCS7**: `pkcs7.{signature_base64}.{data_base64}.{cert_base64}`
 
 ### Usage Example
 
 ```python
-from pyrsca import PyTWCA
+from pyrsca import PyTWCA, PySignType
 
 # Initialize TWCA instance
 twca = PyTWCA("/path/to/cert.pfx", "password", "192.168.1.1")
@@ -128,18 +139,22 @@ twca = PyTWCA("/path/to/cert.pfx", "password", "192.168.1.1")
 person_id = twca.get_cert_person_id()
 print(f"Certificate Person ID: {person_id}")
 
-# PKCS7 signature (traditional method)
-pkcs7_signature = twca.sign("data to sign")
-print(f"PKCS7 Signature: {pkcs7_signature}")
-
-# PKCS1 signature (new method) - returns format: pkcs1.{signature}.{data_base64}.{cert_base64}
-pkcs1_result = twca.sign_pkcs1("data to sign")
+# Unified signature function (recommended)
+pkcs1_result = twca.uni_sign("data to sign", PySignType.Pkcs1)
+pkcs7_result = twca.uni_sign("data to sign", PySignType.Pkcs7)
 print(f"PKCS1 Result: {pkcs1_result}")
+print(f"PKCS7 Result: {pkcs7_result}")
+
+# Direct signature methods
+pkcs1_result = twca.sign_pkcs1("data to sign")
+pkcs7_result = twca.sign_pkcs7("data to sign")
+
+# Legacy PKCS7 signature (URL encoded, different format)
+legacy_signature = twca.sign("data to sign")
 
 # Get base64 encoded certificate
 cert_base64 = twca.get_cert_base64()
 print(f"Certificate Base64: {cert_base64}")
-
 
 # Check expiration
 expire_timestamp = twca.get_expire_timestamp()

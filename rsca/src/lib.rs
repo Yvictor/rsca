@@ -58,6 +58,13 @@ pub enum TWCAError {
     #[snafu(display("Cert Person ID Not Found"))]
     CertPersonIdNotFound {},
 }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SignType {
+    Pkcs1,
+    Pkcs7,
+}
+
 #[derive(Debug)]
 pub struct TWCA {
     cert: X509,
@@ -207,6 +214,53 @@ impl TWCA {
         info!("pkcs1 signing done");
         Ok(result)
     }
+
+    /// PKCS7 signature with unified output format
+    pub fn sign_pkcs7(&self, plain_text: &str) -> Result<String, TWCAError> {
+        info!("pkcs7 signing");
+        let now_secs = get_timestamp_coarse();
+
+        let mut buffer = itoa::Buffer::new();
+        let now_secs_str = buffer.format(now_secs);
+
+        // 準備數據
+        let data = [
+            self.fix_content.as_bytes(),
+            plain_text.as_bytes(),
+            now_secs_str.as_bytes(),
+        ]
+        .concat();
+
+        // PKCS7 簽名
+        let certs = Stack::new().context(OpensslSnafu {})?;
+        let sign = Pkcs7::sign(&self.cert, &self.pkey, &certs, &data, Pkcs7Flags::BINARY)
+            .context(OpensslSnafu {})?;
+        let signature = sign.to_der().context(OpensslSnafu {})?;
+        let signature_base64 = b64::STANDARD.encode(&signature);
+        let data_base64 = b64::STANDARD.encode(&data);
+        let cert_base64 = self.get_cert_base64()?;
+
+        // 統一格式輸出
+        let total_len = "pkcs7.".len() + signature_base64.len() + 1 + data_base64.len() + 1 + cert_base64.len();
+        let mut result = String::with_capacity(total_len);
+        result.push_str("pkcs7.");
+        result.push_str(&signature_base64);
+        result.push('.');
+        result.push_str(&data_base64);
+        result.push('.');
+        result.push_str(cert_base64);
+
+        info!("pkcs7 signing done");
+        Ok(result)
+    }
+
+    /// Unified sign function supporting both PKCS1 and PKCS7
+    pub fn uni_sign(&self, plain_text: &str, sign_type: SignType) -> Result<String, TWCAError> {
+        match sign_type {
+            SignType::Pkcs1 => self.sign_pkcs1(plain_text),
+            SignType::Pkcs7 => self.sign_pkcs7(plain_text),
+        }
+    }
 }
 pub fn load_cert(der: &[u8], password: &str) -> Option<ParsedPkcs12_2> {
     // let _provider = Provider::try_load(None, "legacy", true).ok()?;
@@ -285,6 +339,32 @@ mod tests {
         println!("{}", expire_time.to_string());
         let signed = ca._sign(b"test").unwrap();
         println!("{}", signed);
+
+        // Test sign_pkcs7
+        let pkcs7_result = ca.sign_pkcs7("test").unwrap();
+        println!("PKCS7 result: {}", pkcs7_result);
+        assert!(pkcs7_result.starts_with("pkcs7."));
+        let parts: Vec<&str> = pkcs7_result.split('.').collect();
+        assert_eq!(parts.len(), 4);
+        assert_eq!(parts[0], "pkcs7");
+
+        // Test uni_sign with Pkcs1
+        let uni_pkcs1 = ca.uni_sign("test", SignType::Pkcs1).unwrap();
+        println!("uni_sign Pkcs1: {}", uni_pkcs1);
+        assert!(uni_pkcs1.starts_with("pkcs1."));
+
+        // Test uni_sign with Pkcs7
+        let uni_pkcs7 = ca.uni_sign("test", SignType::Pkcs7).unwrap();
+        println!("uni_sign Pkcs7: {}", uni_pkcs7);
+        assert!(uni_pkcs7.starts_with("pkcs7."));
+
+        // Verify uni_sign produces same format as direct methods
+        let direct_pkcs1 = ca.sign_pkcs1("test_direct").unwrap();
+        let uni_pkcs1_direct = ca.uni_sign("test_direct", SignType::Pkcs1).unwrap();
+        // Both should start with pkcs1. and have 4 parts
+        assert!(direct_pkcs1.starts_with("pkcs1."));
+        assert!(uni_pkcs1_direct.starts_with("pkcs1."));
+
         // let der = std::fs::read("Sinopac.pfx").unwrap();
         // let cert = load_cert(&der, &password);
         // // println!("{:?}", cert);

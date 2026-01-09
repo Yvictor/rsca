@@ -23,6 +23,13 @@ impl std::convert::From<PyTWCAError> for PyErr {
     }
 }
 
+#[pyclass(eq, eq_int)]
+#[derive(Clone, PartialEq)]
+pub enum PySignType {
+    Pkcs1,
+    Pkcs7,
+}
+
 #[pymethods]
 impl PyTWCA {
     #[new]
@@ -66,6 +73,18 @@ impl PyTWCA {
     fn sign_pkcs1(&self, plain_text: &str) -> Result<String, PyTWCAError> {
         Ok(self.twca.sign_pkcs1(&plain_text)?)
     }
+
+    fn sign_pkcs7(&self, plain_text: &str) -> Result<String, PyTWCAError> {
+        Ok(self.twca.sign_pkcs7(&plain_text)?)
+    }
+
+    fn uni_sign(&self, plain_text: &str, sign_type: PySignType) -> Result<String, PyTWCAError> {
+        let st = match sign_type {
+            PySignType::Pkcs1 => rsca::SignType::Pkcs1,
+            PySignType::Pkcs7 => rsca::SignType::Pkcs7,
+        };
+        Ok(self.twca.uni_sign(plain_text, st)?)
+    }
 }
 
 /// Formats the sum of two numbers as string.
@@ -86,5 +105,6 @@ fn sign(path: &str, password: &str) -> PyResult<String> {
 fn pyrsca(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sign, m)?)?;
     m.add_class::<PyTWCA>()?;
+    m.add_class::<PySignType>()?;
     Ok(())
 }
