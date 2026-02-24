@@ -15,7 +15,7 @@ use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use snafu::prelude::Snafu;
 use snafu::{OptionExt, ResultExt};
 use speedate::DateTime;
-use tracing::info;
+use tracing::{info, debug};
 use itoa;
 use coarsetime::Clock;
 // use tracing_subscriber;
@@ -133,18 +133,18 @@ impl TWCA {
     }
 
     pub fn _sign(&self, data: &[u8]) -> Result<String, TWCAError> {
-        info!("new stack");
+        debug!("new stack");
         let certs = Stack::new().context(OpensslSnafu {})?;
-        info!("sign");
+        debug!("sign");
         let sign = Pkcs7::sign(&self.cert, &self.pkey, &certs, &data, Pkcs7Flags::BINARY)
             .context(OpensslSnafu {})?;
-        info!("signed done to pem");
+        debug!("signed done to pem");
         let der = sign.to_pem().context(OpensslSnafu {})?;
-        info!("to pem done");
+        debug!("to pem done");
         let ss: Vec<&str> = std::str::from_utf8(&der).unwrap().split("\n").collect();
-        info!("split");
+        debug!("split");
         let s = ss.get(1..ss.len() - 2).unwrap().join("");
-        info!("done");
+        debug!("done");
         Ok(s)
     }
 
@@ -153,11 +153,11 @@ impl TWCA {
     }
 
     pub fn sign(&self, plain_text: &str) -> Result<String, TWCAError> {
-        info!("now");
+        debug!("now");
         let now = std::time::SystemTime::now()
             .duration_since(std::time::SystemTime::UNIX_EPOCH)
             .context(SystemTimeSnafu {})?;
-        info!("get now done.");
+        debug!("get now done.");
         self.get_quote_sign(&format!(
             "{}{}{}",
             self.fix_content,

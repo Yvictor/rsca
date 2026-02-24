@@ -1,6 +1,6 @@
 [package]
 name = "rsca"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 description = "A Rust library for TWCA digital signature operations with PKCS#7 and PKCS#1 support"
 license = "MIT"
