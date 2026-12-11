@@ -52,13 +52,7 @@ jobs:
           before-script-linux: |
             # If we're running on rhel centos, install needed packages.
             if command -v yum &> /dev/null; then
-                # CentOS 7 (manylinux2014) mirrors are gone; point yum at vault.
-                if grep -q "release 7" /etc/redhat-release 2>/dev/null; then
-                    sed -i -e 's/^mirrorlist=/#mirrorlist=/' \
-                        -e 's|^#\?baseurl=http://mirror.centos.org/\(centos\|altarch\)/7/|baseurl=http://vault.centos.org/\1/7.9.2009/|' \
-                        /etc/yum.repos.d/*.repo
-                fi
-                yum install -y perl-core openssl openssl-devel pkgconfig libatomic
+                yum update -y && yum install -y perl-core openssl openssl-devel pkgconfig libatomic
 
                 # If we're running on i686 we need to symlink libatomic
                 # in order to build openssl with -latomic flag.
