@@ -46,4 +46,4 @@ fn benchmark_signing(c: &mut Criterion) {
 }
 
 criterion_group!(benches, benchmark_signing);
-criterion_main!(benches); 
+criterion_main!(benches);
