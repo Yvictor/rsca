@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -49,19 +49,32 @@ jobs:
           sccache: 'true'
           manylinux: auto
           working-directory: pyrsca
+          docker-options: --network host
           before-script-linux: |
-            # If we're running on rhel centos, install needed packages.
-            if command -v yum &> /dev/null; then
-                yum update -y && yum install -y perl-core openssl openssl-devel pkgconfig libatomic
-
-                # If we're running on i686 we need to symlink libatomic
-                # in order to build openssl with -latomic flag.
-                if [[ ! -d "/usr/lib64" ]]; then
-                    ln -s /usr/lib/libatomic.so.1 /usr/lib/libatomic.so
+            retry() {
+              for attempt in 1 2 3; do
+                if "$@"; then
+                  return 0
                 fi
+                echo "Package setup attempt $attempt failed" >&2
+                if [ "$attempt" = 3 ]; then
+                  exit 1
+                fi
+                sleep 10
+              done
+            }
+
+            # Vendored OpenSSL needs Perl and make. Only i686 needs libatomic.
+            if command -v yum >/dev/null 2>&1; then
+              if [ "${{ matrix.target }}" = x86 ]; then
+                retry yum install -y perl-core make libatomic
+                ln -sf /usr/lib/libatomic.so.1 /usr/lib/libatomic.so
+              else
+                retry yum install -y perl-core make
+              fi
             else
-                # If we're running on debian-based system.
-                apt update -y && apt-get install -y libssl-dev openssl pkg-config
+              retry apt-get -o APT::Update::Error-Mode=any update
+              retry apt-get install -y --no-install-recommends perl make
             fi
       - name: Upload wheels
         uses: actions/upload-artifact@v4
@@ -133,7 +146,7 @@ jobs:
           path: pyrsca/dist
 
   sdist:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Build sdist
@@ -148,76 +161,68 @@ jobs:
           name: sdist
           path: pyrsca/dist
 
-  # test-python314:
-  #   name: Test Python 3.14
-  #   runs-on: ubuntu-latest
-  #   needs: [linux]
-  #   steps:
-  #     - uses: actions/checkout@v4
-  #     - uses: actions/setup-python@v5
-  #       with:
-  #         python-version: '3.14'
-  #     - name: Download wheels
-  #       uses: actions/download-artifact@v4
-  #       with:
-  #         name: wheels-linux-x86_64-3.10
-  #         path: dist
-  #     - name: Install wheel
-  #       run: |
-  #         pip install dist/*.whl
-  #     - name: Install test dependencies
-  #       run: |
-  #         pip install pytest pytest-dotenv
-  #     - name: Copy tests to temp directory
-  #       run: |
-  #         cp -r pyrsca/tests /tmp/tests
-  #         cp pyrsca/.env.template /tmp/.env || true
-  #     - name: Run tests
-  #       working-directory: /tmp
-  #       run: |
-  #         pytest tests/
+  rust-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test
+        working-directory: rsca
 
-  # test-python314t:
-  #   name: Test Python 3.14t (Free-threaded)
-  #   runs-on: ubuntu-latest
-  #   needs: [linux]
-  #   steps:
-  #     - uses: actions/checkout@v4
-  #     - uses: actions/setup-python@v5
-  #       with:
-  #         python-version: '3.14t'
-  #         allow-prereleases: true
-  #     - name: Set PYTHON_GIL
-  #       run: echo "PYTHON_GIL=0" >> "$GITHUB_ENV"
-  #     - name: Verify free-threaded mode
-  #       run: |
-  #         python --version --version
-  #         python -c "import sys; print(f'GIL enabled: {sys._is_gil_enabled()}')"
-  #     - name: Download wheels
-  #       uses: actions/download-artifact@v4
-  #       with:
-  #         name: wheels-linux-x86_64-3.14t
-  #         path: dist
-  #     - name: Install wheel
-  #       run: |
-  #         pip install dist/*.whl
-  #     - name: Install test dependencies
-  #       run: |
-  #         pip install pytest pytest-dotenv
-  #     - name: Copy tests to temp directory
-  #       run: |
-  #         cp -r pyrsca/tests /tmp/tests
-  #         cp pyrsca/.env.template /tmp/.env || true
-  #     - name: Run tests
-  #       working-directory: /tmp
-  #       run: |
-  #         pytest tests/
+  wheel-smoke:
+    needs: [linux, windows, macos]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.10', '3.14t']
+        wheel: [linux-x86_64, macos-x86_64, macos-aarch64, windows-x64, windows-x86]
+        exclude:
+          - wheel: linux-x86_64
+            python-version: '3.14t'
+          - wheel: windows-x86
+            python-version: '3.14t'
+        include:
+          - runner: ubuntu-24.04
+            wheel: linux-x86_64
+            architecture: x64
+          - runner: macos-15-intel
+            wheel: macos-x86_64
+            architecture: x64
+          - runner: macos-15
+            wheel: macos-aarch64
+            architecture: arm64
+          - runner: windows-latest
+            wheel: windows-x64
+            architecture: x64
+          - runner: windows-latest
+            wheel: windows-x86
+            architecture: x86
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        id: python
+        with:
+          python-version: ${{ matrix.python-version }}
+          architecture: ${{ matrix.architecture }}
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheels-${{ matrix.wheel }}-${{ matrix.python-version }}
+          path: dist
+      - name: Install and test the wheel
+        shell: bash
+        env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
+          OPENSSL_MODULES: ${{ runner.temp }}/nonexistent-openssl-modules
+        run: >-
+          uv run --no-project --isolated --python "$PYTHON" --with dist/*.whl
+          python -I ${{ endsWith(matrix.python-version, 't') && '-X gil=0' || '' }} .github/smoke_wheel.py
 
   release:
     name: Release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [linux, windows, macos, sdist]
+    needs: [linux, windows, macos, sdist, rust-test, wheel-smoke]
     steps:
       - uses: actions/download-artifact@v4
       - name: Publish to PyPI
