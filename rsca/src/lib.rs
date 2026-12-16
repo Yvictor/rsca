@@ -1,3 +1,6 @@
+use base64::{engine::general_purpose as b64, Engine as _};
+use coarsetime::Clock;
+use itoa;
 use openssl::asn1::Asn1Time;
 use openssl::error::ErrorStack;
 use openssl::hash::MessageDigest;
@@ -5,19 +8,17 @@ use openssl::nid::Nid;
 use openssl::pkcs12::{ParsedPkcs12_2, Pkcs12};
 use openssl::pkcs7::{Pkcs7, Pkcs7Flags};
 use openssl::pkey::{PKey, Private};
-// use openssl::provider::Provider;
+use openssl::provider::Provider;
 use openssl::sign::Signer;
 use openssl::stack::Stack;
 use openssl::x509::X509;
-use std::time::SystemTimeError;
-use base64::{Engine as _, engine::general_purpose as b64};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use snafu::prelude::Snafu;
 use snafu::{OptionExt, ResultExt};
 use speedate::DateTime;
-use tracing::{info, debug};
-use itoa;
-use coarsetime::Clock;
+use std::sync::OnceLock;
+use std::time::SystemTimeError;
+use tracing::{debug, info};
 // use tracing_subscriber;
 
 // --- New functions for isolated benchmarking ---
@@ -35,6 +36,39 @@ pub fn get_timestamp_system() -> u64 {
 }
 // --- End of new functions ---
 
+/// Providers kept alive for the whole process. Dropping a `Provider` unloads it,
+/// so they live in a static and are never dropped.
+struct LoadedProviders {
+    _default: Provider,
+    _legacy: Provider,
+}
+
+static PROVIDERS: OnceLock<Result<LoadedProviders, ErrorStack>> = OnceLock::new();
+
+/// Initialize OpenSSL for rsca: load the `default` and `legacy` providers into
+/// the default library context, once per process.
+///
+/// OpenSSL 3 moved RC2-40 / 3DES (used by old TWCA PFX files) into the legacy
+/// provider. rsca calls this automatically before parsing a PFX, so calling it
+/// is optional; embedders may call it early (e.g. at app start) to surface a
+/// provider problem before the first CA load. Safe to call many times and from
+/// many threads; only the first call does the work and its result is cached.
+pub fn init_openssl() -> Result<(), TWCAError> {
+    let res = PROVIDERS.get_or_init(|| {
+        let default = Provider::try_load(None, "default", true)?;
+        let legacy = Provider::try_load(None, "legacy", true)?;
+        debug!("openssl default and legacy providers loaded");
+        Ok(LoadedProviders {
+            _default: default,
+            _legacy: legacy,
+        })
+    });
+    match res {
+        Ok(_) => Ok(()),
+        Err(e) => Err(TWCAError::ProviderLoadError { source: e.clone() }),
+    }
+}
+
 #[derive(Debug, Snafu)]
 pub enum TWCAError {
     #[snafu(display("Ca Path Not Found {path}"))]
@@ -49,6 +83,8 @@ pub enum TWCAError {
     ReadFile { source: std::io::Error },
     #[snafu(display("Ca Password Incorrect {}", source))]
     CaPasswordError { source: ErrorStack },
+    #[snafu(display("OpenSSL Provider Load Error {}", source))]
+    ProviderLoadError { source: ErrorStack },
     #[snafu(display("Cert Not Found"))]
     CertNotFound {},
     #[snafu(display("PKey Not Found"))]
@@ -79,9 +115,8 @@ fn get_cert_person_id(cert: &X509) -> Result<String, TWCAError> {
         Some(cn) => {
             let cn = cn
                 .data()
-                .as_utf8()
-                .context(OpensslSnafu {})?
                 .to_string()
+                .context(OpensslSnafu {})?
                 .split("-")
                 .nth(0)
                 .context(CertCNNotFoundSnafu {})?
@@ -94,8 +129,9 @@ fn get_cert_person_id(cert: &X509) -> Result<String, TWCAError> {
 
 impl TWCA {
     pub fn new(path: &str, password: &str, ip: &str) -> Result<Self, TWCAError> {
-        // let _provider =
-        //     openssl::provider::Provider::try_load(None, "legacy", true).context(OpensslSnafu {})?;
+        // Load providers first so a missing legacy provider is reported as
+        // ProviderLoadError, never misreported as CaPasswordError below.
+        init_openssl()?;
         let der = std::fs::read(path).context(ReadFileSnafu {})?;
         let p12 = Pkcs12::from_der(&der).context(OpensslSnafu {})?;
         let parsed_p12 = p12.parse2(&password).context(CaPasswordSnafu {})?;
@@ -103,8 +139,7 @@ impl TWCA {
         let pkey = parsed_p12.pkey.context(PKeyNotFoundSnafu {})?;
         let person_id = get_cert_person_id(&cert)?;
         let fix_content = format!("{}{}", person_id, ip);
-        let cert_base64_cache =
-            b64::STANDARD.encode(cert.to_der().context(OpensslSnafu {})?);
+        let cert_base64_cache = b64::STANDARD.encode(cert.to_der().context(OpensslSnafu {})?);
 
         Ok(TWCA {
             cert,
@@ -176,7 +211,7 @@ impl TWCA {
         info!("pkcs1 signing");
         // let now_secs = get_timestamp_system();
         let now_secs = get_timestamp_coarse();
-        
+
         // Use itoa to format timestamp on the stack, avoiding heap allocation.
         let mut buffer = itoa::Buffer::new();
         let now_secs_str = buffer.format(now_secs);
@@ -202,7 +237,8 @@ impl TWCA {
         let cert_base64 = self.get_cert_base64()?;
 
         // Strategy 3: Pre-allocate the final string
-        let total_len = "pkcs1.".len() + signature_base64.len() + 1 + data_base64.len() + 1 + cert_base64.len();
+        let total_len =
+            "pkcs1.".len() + signature_base64.len() + 1 + data_base64.len() + 1 + cert_base64.len();
         let mut result = String::with_capacity(total_len);
         result.push_str("pkcs1.");
         result.push_str(&signature_base64);
@@ -241,7 +277,8 @@ impl TWCA {
         let cert_base64 = self.get_cert_base64()?;
 
         // 統一格式輸出
-        let total_len = "pkcs7.".len() + signature_base64.len() + 1 + data_base64.len() + 1 + cert_base64.len();
+        let total_len =
+            "pkcs7.".len() + signature_base64.len() + 1 + data_base64.len() + 1 + cert_base64.len();
         let mut result = String::with_capacity(total_len);
         result.push_str("pkcs7.");
         result.push_str(&signature_base64);
@@ -263,7 +300,10 @@ impl TWCA {
     }
 }
 pub fn load_cert(der: &[u8], password: &str) -> Option<ParsedPkcs12_2> {
-    // let _provider = Provider::try_load(None, "legacy", true).ok()?;
+    if let Err(e) = init_openssl() {
+        println!("Error: {}", e);
+        return None;
+    }
     let res = Pkcs12::from_der(&der);
     match res {
         Ok(pkcs12) => {
@@ -328,6 +368,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "needs a real PFX via PFX_PATH / PFX_PASSWORD"]
     fn it_works() {
         let path = std::env::var("PFX_PATH").unwrap_or(String::from("Sinopac.pfx"));
         let password = std::env::var("PFX_PASSWORD").unwrap_or(String::from(""));

@@ -1,6 +1,6 @@
 [package]
 name = "rsca"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2021"
 description = "A Rust library for TWCA digital signature operations with PKCS#7 and PKCS#1 support"
 license = "MIT"
@@ -9,7 +9,7 @@ license = "MIT"
 
 [dependencies]
 base64 = "0.21.5"
-openssl = { version = " = 0.10.57", features = ["vendored"]}
+openssl = { version = "0.10.82", features = ["vendored"] }
 percent-encoding = "2.3.1"
 snafu = "0.7.5"
 speedate = "0.13.0"
@@ -21,10 +21,6 @@ coarsetime = "0.1"
 [dev-dependencies]
 criterion = "0.5"
 
-[build-dependencies]
-openssl-src = " = 111"
-openssl-sys = { version = " = 0.9.92", features = ["vendored"]}
-
 [[bench]]
 name = "time_benchmark"
 harness = false
@@ -32,3 +28,11 @@ harness = false
 [[bench]]
 name = "signing_benchmark"
 harness = false
+
+# Not used directly: sets a floor for the openssl-src that openssl-sys (vendored)
+# builds. openssl-src >= 300.4.1 configures OpenSSL 3 with `no-module`, which
+# compiles the legacy provider (RC2-40 / 3DES for old PFX) into libcrypto.
+# Older 300.x builds it as a separate legacy module that a static build cannot
+# find at runtime. Keep below 301 so it stays on OpenSSL 3.x.
+[build-dependencies]
+openssl-src = "300.4.1"
